@@ -32,6 +32,8 @@
 #include <functional>
 #include <bit>
 #include <bitset>
+#include <mutex>
+#include <unordered_map>
 
 //
 // EXTERNAL DEPENDENCIES

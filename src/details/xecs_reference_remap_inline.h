@@ -107,11 +107,26 @@ namespace xecs::persist::details
     }
 
     //-----------------------------------------------------------------------------------------
+    // The saved values an entity file holds that its components do not take any more (a renamed or removed field): kept from the read of the
+    // file and written back by the next write of the same file, so a save never loses what the load did not understand. By file path, then
+    // component guid: every reader and writer of entity files (scenes, prefabs, recipes) goes through ReadEntityFile / WriteEntityFile.
+    //-----------------------------------------------------------------------------------------
+    struct unresolved_values
+    {
+        std::mutex                                                                                                  m_Lock;
+        std::unordered_map<std::wstring, std::unordered_map<std::uint64_t, std::vector<xproperty::sprop::container::prop>>> m_ByFile;
+    };
+    // ponytail: one table per module (an inline static): a read in one DLL and the write of the same file in another would not meet. Today a
+    // scene's load and save run in the same module (persistence_unknown_check.py); move it onto the game manager if a split path appears.
+    inline unresolved_values& UnresolvedValues() noexcept { static unresolved_values s; return s; }
+
+    //-----------------------------------------------------------------------------------------
     // Serializes (read or write) exactly one instance of a data component, dispatching the same
     // way SerializeGameState's live read/write path already does: prefer the hand-written
     // full_serialize_fn, otherwise fall back to whole-object property serialization.
     //-----------------------------------------------------------------------------------------
-    inline xerr SerializeOneComponent( xecs::serializer::stream& TextFile, bool isRead, const xecs::component::type::info& Info, std::byte* pData ) noexcept
+    // pUnresolved: read, the saved values the component could not take; write, written back (xproperty Stream's pUnresolved). See unresolved_values.
+    inline xerr SerializeOneComponent( xecs::serializer::stream& TextFile, bool isRead, const xecs::component::type::info& Info, std::byte* pData, std::vector<xproperty::sprop::container::prop>* pUnresolved = nullptr ) noexcept
     {
         if( Info.m_pSerilizeFn )
         {
@@ -122,7 +137,7 @@ namespace xecs::persist::details
         if( Info.m_pPropertyTable )
         {
             xproperty::settings::context Context{};
-            return xproperty::sprop::serializer::Stream<xecs::component::xproperty_atomic_types_tuple>( TextFile, pData, *Info.m_pPropertyTable, Context );
+            return xproperty::sprop::serializer::Stream<xecs::component::xproperty_atomic_types_tuple>( TextFile, pData, *Info.m_pPropertyTable, Context, pUnresolved );
         }
 
         return xerr::create<xecs::game_mgr::state::FAILURE, "Entity component has neither a serializer nor a property table">();

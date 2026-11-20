@@ -365,6 +365,7 @@ namespace xecs::scene
             if( bIsPrefabInstance )
                 Staged.CopyFrom( GameMgr, PrefabRootEntity, { &xecs::component::type::info_v<xecs::component::children> } );     // the prefab's children are its own: an instance's are its members (or its file's, before recipes)
 
+            std::unordered_map<std::uint64_t, std::vector<xproperty::sprop::container::prop>> Unresolved;      // (by component guid)
             for( auto pInfo : Infos )
             {
                 // TempPI was already parsed (it's always first in the file) - the stream is past it.
@@ -377,12 +378,27 @@ namespace xecs::scene
                 // TAG: already in the archetype via ArchetypeInfos; SaveEntity writes no data block for it.
                 if( pInfo->m_TypeID == xecs::component::type::id::TAG ) continue;
 
-                if( auto Err = xecs::persist::details::SerializeOneComponent(TextFile, true, *pInfo, Staged.find(*pInfo)); Err )
+                std::vector<xproperty::sprop::container::prop> Rest;
+                if( auto Err = xecs::persist::details::SerializeOneComponent(TextFile, true, *pInfo, Staged.find(*pInfo), &Rest); Err )
                 {
                     std::printf("[Scene::LoadEntity] Id=%llX : component '%s' failed to read (%s)\n", (unsigned long long)FileId, pInfo->m_pName, std::string(Err.getMessage()).c_str());
                     std::fflush(stdout);
                     return Err;
                 }
+                if( !Rest.empty() )
+                {
+                    std::printf("[Scene::LoadEntity] Id=%llX : component '%s' has %zu saved value(s) it does not take (first: %s) - kept: the next save writes them back\n", (unsigned long long)FileId, pInfo->m_pName, Rest.size(), Rest[0].m_Path.c_str());
+                    std::fflush(stdout);
+                    Unresolved[pInfo->m_Guid.m_Value] = std::move(Rest);
+                }
+            }
+
+            // What this read could not place replaces what an earlier read of the file kept (the file is what it says now)
+            {
+                auto& U = xecs::persist::details::UnresolvedValues();
+                std::scoped_lock Lk(U.m_Lock);
+                if( Unresolved.empty() ) U.m_ByFile.erase(Path);
+                else                     U.m_ByFile[Path] = std::move(Unresolved);
             }
 
             return {};
@@ -587,7 +603,15 @@ namespace xecs::scene
                     });
                 }
 
-                const auto Error = xecs::persist::details::SerializeOneComponent(TextFile, false, *pInfo, Scratch.data());
+                // what the last read of this file could not place in this component goes back with it (UnresolvedValues)
+                std::vector<xproperty::sprop::container::prop> Kept;
+                {
+                    auto& U = xecs::persist::details::UnresolvedValues();
+                    std::scoped_lock Lk(U.m_Lock);
+                    if( auto F = U.m_ByFile.find(Path); F != U.m_ByFile.end() )
+                        if( auto C = F->second.find(pInfo->m_Guid.m_Value); C != F->second.end() ) Kept = C->second;
+                }
+                const auto Error = xecs::persist::details::SerializeOneComponent(TextFile, false, *pInfo, Scratch.data(), Kept.empty() ? nullptr : &Kept);
 
                 if( pInfo->m_pDestructFn ) pInfo->m_pDestructFn( Scratch.data() );
 
