@@ -675,6 +675,25 @@ namespace xecs::scene
                     return Err;
             }
 
+            // The same content: leave the real file alone (C94: a save of an unchanged scene, e.g. Play's save-first, must not touch a tracked file)
+            const auto ReadAll = []( const std::wstring& P ) noexcept
+            {
+                std::string S;
+#ifdef _WIN32
+                FILE* f = nullptr; if( _wfopen_s( &f, P.c_str(), L"rb" ) ) f = nullptr;
+#else
+                FILE* f = std::fopen( std::filesystem::path(P).string().c_str(), "rb" );
+#endif
+                if( !f ) return std::optional<std::string>{};
+                char B[4096]; for( std::size_t n; (n = std::fread( B, 1, sizeof(B), f )) > 0; ) S.append( B, n );
+                std::fclose(f); return std::optional<std::string>{ std::move(S) };
+            };
+            if( const auto Old = ReadAll(RealPath); Old && Old == ReadAll(TempPath) )
+            {
+                std::error_code Ec; std::filesystem::remove( TempPath, Ec );
+                return {};
+            }
+
             std::error_code RenameEc;
             std::filesystem::rename( TempPath, RealPath, RenameEc );
             if( RenameEc )
@@ -861,6 +880,10 @@ namespace xecs::scene
             if( C.m_New <= 0 && C.m_Dirty <= 0 && C.m_Deleted <= 0 ) C.m_Dirty = 1;
         }
 
+        // (C93: the components a scene uses change only with its entities - read before the loop below clears the bookkeeping)
+        const bool bEntitiesChanged = std::any_of( pScene->m_PendingChanges.begin(), pScene->m_PendingChanges.end()
+                                                 , []( const auto& P ) noexcept { return P.second.m_New > 0 || P.second.m_Dirty > 0 || P.second.m_Deleted > 0; } );
+
         for( auto& [Id, Change] : pScene->m_PendingChanges )
         {
             if( pScene->m_InstanceMembers.contains(Id) ) continue;
@@ -932,11 +955,18 @@ namespace xecs::scene
         // Writes the descriptor, including a freshly-recomputed m_ActiveEntities - see its own comment.
         if( auto Err = SaveSceneDescriptor(SceneGuid); Err ) return Err;
 
-        // Regenerated unconditionally on every Save, same as the descriptor above - see its own
+        // Regenerated on a Save that changed the scene's entities (or when there is no file yet) - see its own
         // comment for why this is a separate file rather than a descriptor field. Best-effort: a
         // failure here degrades a future compatibility check to "nothing to check against," it never
         // blocks the save the user actually asked for.
-        if( auto Err = SaveSceneComponentDependencies(SceneGuid); Err )
+        // C93: NOT on a save that changed none (Play's save-first, a level opened under another Game): the modules would be
+        // re-resolved against whatever Game is loaded - SoccerAnimScene, opened under SoccerGame, had every Soccer component moved
+        // to SoccerGame's module, which defines the same components.
+        std::error_code DepsEc;
+        if( bEntitiesChanged == false && std::filesystem::exists( details::ComponentDepsPath(*this, SceneGuid), DepsEc ) )
+        {
+        }
+        else if( auto Err = SaveSceneComponentDependencies(SceneGuid); Err )
         {
             std::printf("[SaveScene] SaveSceneComponentDependencies FAILED: %s\n", std::string(Err.getMessage()).c_str()); std::fflush(stdout);
         }
@@ -980,6 +1010,13 @@ namespace xecs::scene
             }
             std::sort( Deps.begin(), Deps.end(), []( const component_dependency& A, const component_dependency& B ) noexcept { return A.m_Guid.m_Value < B.m_Guid.m_Value; } );
         }
+
+        // A component whose module nobody can say now (unknown_module_v: two modules define it, or an old Game.dll) keeps the module the file named: a save never
+        // turns a known module into an unknown one or into a guess (C94: SoccerAnimScene's file flipped between two modules that define the same names)
+        if( std::any_of( Deps.begin(), Deps.end(), []( const component_dependency& D ) noexcept { return D.m_Module == unknown_module_v; } ) )
+            for( auto& Old : LoadSceneComponentDependencies( std::wstring_view(m_ProjectPath), SceneGuid ) )
+                if( Old.m_Module != unknown_module_v )
+                    for( auto& D : Deps ) if( D.m_Guid.m_Value == Old.m_Guid.m_Value && D.m_Module == unknown_module_v ) D.m_Module = Old.m_Module;
 
         return details::WriteComponentDependencies( details::ComponentDepsPath(*this, SceneGuid), Deps );
     }
