@@ -1404,15 +1404,9 @@ AddOrRemoveComponents
             if( Group.m_LocalToRuntime.contains(Id) ) Descriptor.m_EntityNames.push_back({ .m_Id = Id, .m_Name = Name });
         std::sort( Descriptor.m_EntityNames.begin(), Descriptor.m_EntityNames.end(), []( auto& A, auto& B ) noexcept { return A.m_Id < B.m_Id; } );
         {
-            const auto RealPath = Folder + L"/Descriptor.txt";
-            const auto TempPath = RealPath + L".tmp";
-            xproperty::settings::context Context;
-            if( auto Err = Descriptor.Serialize( false, TempPath, Context ); Err )
+            xproperty::settings::context Context;      // (descriptor::base::Serialize writes <file>.writing and renames it over the file: atomic on its own)
+            if( auto Err = Descriptor.Serialize( false, Folder + L"/Descriptor.txt", Context ); Err )
                 return Err;
-            std::error_code RenameEc;
-            std::filesystem::rename( TempPath, RealPath, RenameEc );
-            if( RenameEc )
-                return xerr::create<xecs::game_mgr::state::FAILURE, "prefab::mgr::Save: wrote the temp descriptor but the atomic rename over the real one failed">();
         }
 
         // Best effort, as the scene's: a failure degrades a later compatibility check, it never fails the save.
@@ -1659,14 +1653,9 @@ namespace xecs::prefab::document
         }
         std::sort( Descriptor.m_EntityNames.begin(), Descriptor.m_EntityNames.end(), []( auto& A, auto& B ) noexcept { return A.m_Id < B.m_Id; } );
         {
-            const auto RealPath = Folder + L"/Descriptor.txt";
-            const auto TempPath = RealPath + L".tmp";
-            xproperty::settings::context Context;
-            if( auto Err = Descriptor.Serialize( false, TempPath, Context ); Err )
+            xproperty::settings::context Context;      // (descriptor::base::Serialize writes <file>.writing and renames it over the file: atomic on its own)
+            if( auto Err = Descriptor.Serialize( false, Folder + L"/Descriptor.txt", Context ); Err )
                 return Err;
-            std::filesystem::rename( TempPath, RealPath, Ec );
-            if( Ec )
-                return xerr::create<xecs::game_mgr::state::FAILURE, "Prefab document: wrote the temp descriptor but the atomic rename over the real one failed">();
         }
         if( auto Err = xecs::scene::details::WriteComponentDependencies( Folder + L"/ComponentDeps.txt"
                      , xecs::scene::details::CollectComponentDependencies( GameMgr, Scene.m_LocalToRuntime, Mgr.m_pModuleOfComponent, Mgr.m_pModuleOfComponentUser ) ); Err )
