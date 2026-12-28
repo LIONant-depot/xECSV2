@@ -64,7 +64,7 @@ namespace xecs::archetype
                 {
                     const auto I = Pool.findIndexComponentFromInfoInSequence(xecs::component::type::info_v<T>, Sequence);
                     if constexpr (std::is_pointer_v<T>)
-                        return (I < 0) ? nullptr : &Pool.m_pComponent[I][sizeof(std::decay_t<T>) * StartingPoolIndex.m_Value];
+                        return (I < 0) ? nullptr : &Pool.m_pComponent[I][sizeof(std::remove_pointer_t<T>) * StartingPoolIndex.m_Value];    // (the component's size, not the pointer's)
                     else
                         return &Pool.m_pComponent[I][sizeof(std::decay_t<T>) * StartingPoolIndex.m_Value];
                 }(xecs::types::make_null_tuple_v<T_SORTED_COMPONENT>))
