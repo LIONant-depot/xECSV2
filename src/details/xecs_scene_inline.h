@@ -900,41 +900,45 @@ namespace xecs::scene
         }
         for( auto Root : Recipes )
         {
-            auto& C = pScene->m_PendingChanges[Root];
-            if( C.m_New <= 0 && C.m_Dirty <= 0 && C.m_Deleted <= 0 ) C.m_Dirty = 1;
+            (void)pScene->m_PendingChanges[Root];       // an entry is all it takes: the loop below writes every touched entity that is live
         }
 
         // (C93: the components a scene uses change only with its entities - read before the loop below clears the bookkeeping)
-        const bool bEntitiesChanged = std::any_of( pScene->m_PendingChanges.begin(), pScene->m_PendingChanges.end()
-                                                 , []( const auto& P ) noexcept { return P.second.m_New > 0 || P.second.m_Dirty > 0 || P.second.m_Deleted > 0; } );
+        // (An entry at all, not a counter above zero: a delete, a save and an Undo leave -1, and the entity is back.)
+        const bool bEntitiesChanged = false == pScene->m_PendingChanges.empty();
 
         for( auto& [Id, Change] : pScene->m_PendingChanges )
         {
             if( pScene->m_InstanceMembers.contains(Id) ) continue;
 
+            // What is written is decided from the WORLD, for every entity that was touched since the last save (it has an entry here):
+            // live -> its file is written, not live -> its file goes. The counters are not the decision any more, because they cannot
+            // be: a save clears them, so an Undo after a save leaves them at or below zero while the world differs from the files
+            // (DeleteEntity, Save, Undo, Save wrote nothing and listed an entity without a file; CreateEntity, Undo, Redo, Save read
+            // "new and deleted" as "never reached the disk" for an entity that was live: found 2026-12-31, either left a scene that
+            // refused to save after its next open). They are kept for the two warnings below only.
             const bool bNew     = Change.m_New     > 0;
             const bool bDirty   = Change.m_Dirty   > 0;
-            const bool bDeleted = Change.m_Deleted > 0;
 
             std::printf( "[SaveScene] Id=%llX pending: New=%d Dirty=%d Deleted=%d\n", (unsigned long long)Id, Change.m_New, Change.m_Dirty, Change.m_Deleted );
             std::fflush(stdout);
 
-            if( bDeleted )
+            auto It = pScene->m_LocalToRuntime.find(Id);
+            if( It == pScene->m_LocalToRuntime.end() )
             {
-                if( bNew ) continue; // created and deleted before ever being saved - never touched disk, nothing to do
+                // Not live means "deleted" only while every entity of the scene on disk is loaded. Today that holds (a scene that did not
+                // load whole was refused above); the day a scene loads in part, an entity that is on disk and not loaded must not lose its file here.
+                if( std::find(pScene->m_UnloadedEntities.begin(), pScene->m_UnloadedEntities.end(), Id) != pScene->m_UnloadedEntities.end() ) continue;
 
                 std::error_code DelEc;
                 const auto      Path = std::filesystem::path( details::EntityPath(*this, SceneGuid, Id) );
-                std::filesystem::remove( Path, DelEc );
-                std::printf( "[SaveScene] removed deleted entity file Id=%llX (%s)\n", (unsigned long long)Id, DelEc ? DelEc.message().c_str() : "ok" );
-                std::fflush(stdout);
+                if( std::filesystem::remove( Path, DelEc ) )
+                {
+                    std::printf( "[SaveScene] removed deleted entity file Id=%llX\n", (unsigned long long)Id );
+                    std::fflush(stdout);
+                }
                 continue;
             }
-
-            if( !bNew && !bDirty ) continue; // net-zero counters (e.g. undo cancelled everything) - nothing pending after all
-
-            auto It = pScene->m_LocalToRuntime.find(Id);
-            if( It == pScene->m_LocalToRuntime.end() ) continue; // defensive - shouldn't happen without a matching Deleted mark
 
             // New: file must NOT already exist - NextFreeEntityId's own collision retry already makes
             // a real collision extremely unlikely, so finding one here means something is actually
